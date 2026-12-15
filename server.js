@@ -20,30 +20,37 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 const HEADERS = { Referer: 'https://music.163.com', 'User-Agent': UA };
 
 /* ---------------- NCM 换链（函数式内嵌，无子进程，省一半内存） ---------------- */
-let ncmMod = null, ncmCookie = '', ncmIniting = null;
+let ncmMod = null, ncmCookie = '', ncmIniting = null, ncmErr = '';
 
-async function initNCM() {
-  if (ncmMod && ncmCookie) return true;
-  if (process.env.NO_NCM === '1') return false;
-  if (ncmIniting) return ncmIniting;
+async function initNCM(force) {
+  if (ncmMod && ncmCookie && !force) return true;
+  if (process.env.NO_NCM === '1') { ncmErr = 'NO_NCM=1'; return false; }
+  if (ncmIniting && !force) return ncmIniting;
   ncmIniting = (async () => {
     try {
       ncmMod = require('NeteaseCloudMusicApi');
     } catch (e) {
+      ncmErr = 'require 失败: ' + e.message;
       console.log('[NCM] 模块未安装，VIP 歌走公共音源');
       return false;
     }
     try {
       const r = await ncmMod.register_anonimous();
-      ncmCookie = (r.body && r.body.cookie) || (Array.isArray(r.cookie) ? r.cookie.join('; ') : '') || '';
+      const arr = Array.isArray(r && r.cookie) ? r.cookie : [];
+      ncmCookie = (r && r.body && r.body.cookie) || arr.join('; ') || '';
+      ncmErr = 'status=' + (r && r.status) +
+        ' code=' + (r && r.body && r.body.code) +
+        ' cookieArr=' + arr.length +
+        ' bodyKeys=' + (r && r.body ? Object.keys(r.body).slice(0, 8).join(',') : 'null');
       if (ncmCookie) {
-        console.log('[NCM] ✅ 匿名注册成功（函数式）');
+        console.log('[NCM] ✅ 匿名注册成功');
         return true;
       }
-      console.log('[NCM] 匿名注册无 cookie');
+      console.log('[NCM] 匿名注册无 cookie → ' + ncmErr);
       return false;
     } catch (e) {
-      console.log('[NCM] 匿名注册失败:', e.message);
+      ncmErr = '异常: ' + (e && e.message);
+      console.log('[NCM] 匿名注册失败:', e && e.message);
       return false;
     }
   })();
@@ -370,9 +377,14 @@ const server = http.createServer(async (req, res) => {
   try {
     /* ---- 搜索 ---- */
     if (p === '/debug') {
+      if (u.searchParams.get('retry') === '1') {
+        ncmCookie = '';
+        await initNCM(true);
+      }
       return sendJSON(res, {
         ncmLoaded: !!ncmMod,
-        ncmCookie: ncmCookie ? ncmCookie.slice(0, 24) + '…(' + ncmCookie.length + ')' : '',
+        ncmCookie: ncmCookie ? ncmCookie.slice(0, 20) + '…(' + ncmCookie.length + ')' : '',
+        ncmErr: ncmErr,
         memory: Math.round(process.memoryUsage().rss / 1048576) + 'MB',
         uptime: Math.round(process.uptime()) + 's'
       });
