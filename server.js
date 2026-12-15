@@ -369,6 +369,14 @@ const server = http.createServer(async (req, res) => {
 
   try {
     /* ---- 搜索 ---- */
+    if (p === '/debug') {
+      return sendJSON(res, {
+        ncmLoaded: !!ncmMod,
+        ncmCookie: ncmCookie ? ncmCookie.slice(0, 24) + '…(' + ncmCookie.length + ')' : '',
+        memory: Math.round(process.memoryUsage().rss / 1MB) + 'MB',
+        uptime: Math.round(process.uptime()) + 's'
+      });
+    }
     if (p === '/api/wy/search') {
       const kw = (u.searchParams.get('kw') || '').trim();
       if (!kw) return sendJSON(res, { error: '缺少关键词' }, 400);
