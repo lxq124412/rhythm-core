@@ -202,11 +202,20 @@ window.APP = window.APP || {};
       if (!realUrl) throw new Error('这首歌可能是 VIP 锁定，拿不到播放链接');
       console.log('[online] 拿到播放链接', realUrl.slice(0, 60) + '...');
 
-      // 2) 代理拉音频：分块流式读取 + 百分比进度（服务器在美国，跨境下载较慢）
-      const streamUrl = `${base}/api/wy/stream?url=${encodeURIComponent(realUrl)}`;
+      // 2) 拉音频：优先直连网易云 CDN（该 CDN 返回 ACAO:*，可跨域；
+      //    和听歌网站一样直接从国内 CDN 下载，不经过美国服务器，快很多）
+      const proxyUrl = `${base}/api/wy/stream?url=${encodeURIComponent(realUrl)}`;
       $('bootTxt').textContent = `连接音频源（${track.title.slice(0, 12)}）...`;
-      const audioResp = await fetch(streamUrl, { signal: AbortSignal.timeout(240000) });
-      if (!audioResp.ok) throw new Error(`音频拉取失败 ${audioResp.status}`);
+      let audioResp;
+      try {
+        audioResp = await fetch(realUrl, { signal: AbortSignal.timeout(90000) });
+        if (!audioResp.ok) throw new Error('状态 ' + audioResp.status);
+        console.log('[online] CDN 直连成功');
+      } catch (e) {
+        console.warn('[online] 直连失败，改走代理：', e.message);
+        audioResp = await fetch(proxyUrl, { signal: AbortSignal.timeout(240000) });
+        if (!audioResp.ok) throw new Error(`音频拉取失败 ${audioResp.status}`);
+      }
       const total = Number(audioResp.headers.get('Content-Length') || 0);
       let blob;
       if (audioResp.body && total > 0) {
