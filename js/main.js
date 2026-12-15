@@ -202,13 +202,34 @@ window.APP = window.APP || {};
       if (!realUrl) throw new Error('这首歌可能是 VIP 锁定，拿不到播放链接');
       console.log('[online] 拿到播放链接', realUrl.slice(0, 60) + '...');
 
-      // 2) 代理拉音频
+      // 2) 代理拉音频：分块流式读取 + 百分比进度（服务器在美国，跨境下载较慢）
       const streamUrl = `${base}/api/wy/stream?url=${encodeURIComponent(realUrl)}`;
-      $('bootTxt').textContent = `下载音频（${track.title.slice(0, 12)}）...`;
-      const audioResp = await fetch(streamUrl, { signal: AbortSignal.timeout(120000) });
+      $('bootTxt').textContent = `连接音频源（${track.title.slice(0, 12)}）...`;
+      const audioResp = await fetch(streamUrl, { signal: AbortSignal.timeout(240000) });
       if (!audioResp.ok) throw new Error(`音频拉取失败 ${audioResp.status}`);
-      const blob = await audioResp.blob();
-      console.log('[online] 音频大小', (blob.size / 1024 / 1024).toFixed(2) + 'MB');
+      const total = Number(audioResp.headers.get('Content-Length') || 0);
+      let blob;
+      if (audioResp.body && total > 0) {
+        const reader = audioResp.body.getReader();
+        const chunks = [];
+        let got = 0, lastPct = -1;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+          got += value.length;
+          const pct = Math.min(99, Math.floor(got / total * 100));
+          if (pct !== lastPct) {
+            lastPct = pct;
+            const mb = n => (n / 1048576).toFixed(1);
+            $('bootTxt').textContent = `下载音频 ${pct}%（${mb(got)}/${mb(total)}MB）`;
+          }
+        }
+        blob = new Blob(chunks, { type: 'audio/mpeg' });
+      } else {
+        blob = await audioResp.blob();
+      }
+      console.log('[online] 音频大小', (blob.size / 1048576).toFixed(2) + 'MB');
 
       // 3) 解码
       $('bootTxt').textContent = '解码音频...';
