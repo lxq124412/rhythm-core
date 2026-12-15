@@ -86,15 +86,20 @@ const GD_TTL = 8 * 60 * 1000;
 const MIN_FULL_BYTES = 900 * 1024;   // 30s 试听约 0.5MB，≥900KB 才算整曲
 
 async function probeSize(url) {
+  // Range GET 优先：能拿到 content-range 的总长度，且天然跟随重定向
   try {
-    const r = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(8000) });
+    const r = await fetch(url, { headers: { Range: 'bytes=0-1' }, signal: AbortSignal.timeout(10000) });
+    const cr = r.headers.get('content-range');
+    if (cr && cr.includes('/')) {
+      const total = Number(cr.split('/')[1] || 0);
+      if (total > 0) return total;
+    }
     const len = Number(r.headers.get('content-length') || 0);
-    if (len > 0) return len;
+    if (len > 2) return len;
   } catch { }
   try {
-    const r2 = await fetch(url, { headers: { Range: 'bytes=0-1' }, signal: AbortSignal.timeout(8000) });
-    const cr = r2.headers.get('content-range');
-    if (cr && cr.includes('/')) return Number(cr.split('/')[1] || 0);
+    const r2 = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(8000) });
+    return Number(r2.headers.get('content-length') || 0);
   } catch { }
   return 0;
 }
@@ -135,11 +140,14 @@ async function gdUrl(id, q = 'high') {
   const g2 = await gdUrlRaw(id, 999);
   if (g2 && !candidates.includes(g2)) candidates.push(g2);
 
-  let best = null;
+  let best = null, unknown = null;
   for (const u of candidates) {
     const size = await probeSize(u);
-    if (size >= MIN_FULL_BYTES) { best = u; break; }
+    if (size >= MIN_FULL_BYTES) { best = u; break; }        // 明确整曲
+    if (size === 0 && !unknown) unknown = u;                // 测不出（CDN 不返回长度）→ 乐观接受
+    // 0 < size < 900KB：明确是试听片段，跳过
   }
+  if (!best && unknown) best = unknown;
   if (best) gdCache.set(key, { url: best, at: Date.now() });
   else gdCache.delete(key);
   return best;
@@ -405,43 +413,51 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
       return res.end(url);
     }
-    /* ---- 音频代理 ---- */
+    /* ---- 音频代理（流式转发 + 跟随重定向） ---- */
     if (p === '/api/wy/stream') {
       const target = u.searchParams.get('url');
       if (!target) { res.statusCode = 400; res.end('missing url'); return; }
       if (!/^https?:\/\//.test(target)) { res.statusCode = 400; res.end('bad url'); return; }
-      try {
-        console.log('[stream] fetching', target.slice(0, 80));
-        const bu = new URL(target);
+      const openUpstream = (urlStr, depth) => new Promise((resolve, reject) => {
+        if (depth > 5) return reject(new Error('重定向过多'));
+        let bu;
+        try { bu = new URL(urlStr); } catch { return reject(new Error('URL 非法')); }
         const lib = bu.protocol === 'https:' ? require('https') : require('http');
-        const buf = await new Promise((resolve, reject) => {
-          const chunks = [];
-          const req = lib.get(bu, {
-            headers: { 'User-Agent': HEADERS['User-Agent'], 'Referer': HEADERS['Referer'] },
-            timeout: 60000
-          }, (upstream) => {
-            console.log('[stream] upstream status', upstream.statusCode, 'ct', upstream.headers['content-type'], 'cl', upstream.headers['content-length']);
-            if (!upstream.statusCode || upstream.statusCode >= 400) {
-              req.destroy();
-              reject(new Error('upstream ' + upstream.statusCode));
-              return;
-            }
-            upstream.on('data', chunk => chunks.push(chunk));
-            upstream.on('end', () => resolve(Buffer.concat(chunks)));
-            upstream.on('error', reject);
-          });
-          req.on('error', reject);
-          req.on('timeout', () => { req.destroy(new Error('timeout')); });
+        const req = lib.get(bu, {
+          headers: { 'User-Agent': HEADERS['User-Agent'], 'Referer': HEADERS['Referer'] },
+          timeout: 30000
+        }, up => {
+          const code = up.statusCode || 0;
+          if (code >= 300 && code < 400 && up.headers.location && depth < 5) {
+            up.resume();
+            let next;
+            try { next = new URL(up.headers.location, urlStr).toString(); } catch { return reject(new Error('重定向地址非法')); }
+            resolve(openUpstream(next, depth + 1));
+            return;
+          }
+          if (code >= 400) { up.resume(); return reject(new Error('上游 ' + code)); }
+          resolve(up);
         });
-        res.setHeader('Content-Type', 'audio/mpeg');
+        req.on('error', reject);
+        req.on('timeout', () => req.destroy(new Error('上游超时')));
+      });
+      try {
+        const up = await openUpstream(target, 0);
+        const ct = up.headers['content-type'] || 'audio/mpeg';
+        res.setHeader('Content-Type', ct);
         res.setHeader('Cache-Control', 'no-cache');
-        res.setHeader('Content-Length', buf.length);
+        if (up.headers['content-length']) res.setHeader('Content-Length', up.headers['content-length']);
         res.statusCode = 200;
-        res.end(buf);
-        console.log('[stream] sent', buf.length, 'bytes');
+        if (req.method === 'HEAD') { up.destroy(); return res.end(); }
+        let sent = 0;
+        up.on('data', c => { sent += c.length; });
+        up.on('error', e => { console.log('[stream] 中断', e.message, '已发', sent); try { res.destroy(); } catch { } });
+        up.pipe(res);
+        res.on('close', () => { if (sent) console.log('[stream] 完成', sent, 'bytes'); up.destroy(); });
       } catch (e) {
-        console.log('[stream] catch', e.message);
+        console.log('[stream] 失败', e.message);
         if (!res.headersSent) { res.statusCode = 502; res.end('proxy error: ' + String(e.message || '').slice(0, 120)); }
+        else { try { res.destroy(); } catch { } }
       }
       return;
     }
