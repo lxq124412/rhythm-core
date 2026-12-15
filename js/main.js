@@ -239,18 +239,20 @@ window.APP = window.APP || {};
     onlineCur = track;
     const chart = A.chart.build(rawChart, diff, bpm || 120);
     console.log('[online] 难度后音符', chart.length);
-    // 试听检测：实际音频比标称短很多 → 公共音源只给了片段
+    // 试听检测：总长不足 65 秒，或明显短于标称时长 → 版权限制只给了片段
+    const isShort = audioBuffer.duration < 65;
+    const shorterThanMeta = track.duration && audioBuffer.duration < track.duration * 0.75;
     let trialTag = '';
-    if (track.dur && audioBuffer.duration < track.dur * 0.75) {
-      trialTag = ' · ⚠️试听片段';
-      console.warn('[online] 该歌云端源只有试听片段:', audioBuffer.duration.toFixed(0) + 's / 标称 ' + track.dur + 's');
+    if (isShort || shorterThanMeta) {
+      trialTag = ' · ⚠️仅试听';
+      console.warn('[online] 试听片段:', audioBuffer.duration.toFixed(0) + 's / 标称 ' + (track.duration || '未知') + 's');
     }
     const rendered = { buffer: audioBuffer, chart, duration: audioBuffer.duration, bpm: bpm || 120 };
 
     const s = { title: track.title + trialTag, hue: ['#ff6a3c', '#ffcf5c'], bpm: bpm || 120 };
     A.game.hue = s.hue;
     A.game.start($('cv'), rendered, diff);
-    $('songTitle').textContent = `${track.title} · ${track.artist}`;
+    $('songTitle').textContent = `${track.title}${trialTag} · ${track.artist}`;
 
     show('screen-play');
     console.log('[rhythm] 切换到游戏画面');

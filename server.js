@@ -76,6 +76,7 @@ async function ncmCall(fn, params) {
 
 /* ---------------- VIP 换链第三方音源 ---------------- */
 const METING_BASES = [
+  'https://api.qijieya.cn/meting/',   // 实测能给 VIP 整曲（与 001-song 同款，优先）
   'https://api.injahow.cn/meting',
   'https://api.i-meto.com/meting',
   'https://m7.nn.ci/meting'
