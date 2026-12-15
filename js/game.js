@@ -25,7 +25,7 @@ window.APP = window.APP || {};
     start(canvas, song, diff) {
       this.cv = canvas;
       this.gl = canvas.getContext('2d');
-      this.notes = A.chart.build(song.chart, diff, song.bpm);
+      this.notes = A.chart.build(song.chart, diff, song.bpm, song.phase);
       this.duration = song.duration;
       this.diffName = A.chart.DIFF[diff].name;
       // 下落速度 = 可见拍数 × 拍长：快歌自动快、慢歌自动从容

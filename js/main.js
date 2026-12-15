@@ -253,7 +253,7 @@ window.APP = window.APP || {};
       console.log('[online] 生成谱面音符', analyzed.notes.length, '· BPM', analyzed.bpm);
 
       // 5) 用原始音频播放（不是 renderSong 合成的那种）
-      await startWithBuffer(track, audioBuffer, analyzed.notes, analyzed.bpm);
+      await startWithBuffer(track, audioBuffer, analyzed.notes, analyzed.bpm, analyzed.phase);
     } catch (err) {
       console.error('[online] 启动失败', err);
       let msg = err.message;
@@ -264,11 +264,9 @@ window.APP = window.APP || {};
   }
 
   /* 用外部 AudioBuffer 启动游戏（不走 renderSong 合成流程） */
-  async function startWithBuffer(track, audioBuffer, rawChart, bpm) {
+  async function startWithBuffer(track, audioBuffer, rawChart, bpm, phase) {
     curSong = -1;                            // 内置曲目的 curSong 是 index，-1 表示在线
     onlineCur = track;
-    const chart = A.chart.build(rawChart, diff, bpm || 120);
-    console.log('[online] 难度后音符', chart.length);
     // 试听检测：总长不足 65 秒，或明显短于标称时长 → 版权限制只给了片段
     const isShort = audioBuffer.duration < 65;
     const shorterThanMeta = track.duration && audioBuffer.duration < track.duration * 0.75;
@@ -277,11 +275,13 @@ window.APP = window.APP || {};
       trialTag = ' · ⚠️仅试听';
       console.warn('[online] 试听片段:', audioBuffer.duration.toFixed(0) + 's / 标称 ' + (track.duration || '未知') + 's');
     }
-    const rendered = { buffer: audioBuffer, chart, duration: audioBuffer.duration, bpm: bpm || 120 };
+    // chart 传原始谱面，由 A.game.start 统一 build 一次（避免二次网格化再次挪动音符）
+    const rendered = { buffer: audioBuffer, chart: rawChart, duration: audioBuffer.duration, bpm: bpm || 120, phase: phase || 0 };
 
     const s = { title: track.title + trialTag, hue: ['#ff6a3c', '#ffcf5c'], bpm: bpm || 120 };
     A.game.hue = s.hue;
     A.game.start($('cv'), rendered, diff);
+    console.log('[online] 难度后音符', A.game.notes.length);
     $('songTitle').textContent = `${track.title}${trialTag} · ${track.artist}`;
 
     show('screen-play');
@@ -292,7 +292,7 @@ window.APP = window.APP || {};
     if (ctx.state === 'suspended') await ctx.resume();
     const startAt = ctx.currentTime + 3.0;
     A.game.beginAt(startAt);
-    console.log('[rhythm] 在线曲游戏启动', '音符', chart.length);
+    console.log('[rhythm] 在线曲游戏启动', '音符', A.game.notes.length);
 
     const src = ctx.createBufferSource();
     src.buffer = audioBuffer;

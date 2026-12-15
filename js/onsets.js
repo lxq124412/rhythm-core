@@ -132,11 +132,13 @@ window.APP = window.APP || {};
     if (bestBin === 0) return 120;
     // 候选 interval：interval 和 interval × k（k=2,3,4,5,6,8）
     // 真正的 beat interval 应该在 0.45~1.1 秒（对应 BPM 55~133）
+    // 取区间内"最小"的候选：宁可把歌判成正常速度，也不要把 120BPM 判成 60BPM
+    // （判慢会让拍网格变粗，整拍音符被抽稀到每两拍一个）
     const candidates = [bestBin];
     for (const k of [2, 3, 4, 5, 6, 8]) candidates.push(bestBin * k);
     let beatInterval = 0;
     for (const c of candidates) {
-      if (c >= 0.45 && c <= 1.1 && c > beatInterval) beatInterval = c;
+      if (c >= 0.45 && c <= 1.1 && (beatInterval === 0 || c < beatInterval)) beatInterval = c;
     }
     if (beatInterval === 0) beatInterval = bestBin;  // 降级
     let bpm = Math.round(60 / beatInterval);
@@ -147,35 +149,49 @@ window.APP = window.APP || {};
     return bpm;
   }
 
-  /* 拍相位估计：所有 onset 对拍长取模，strength 加权直方图（24 格，循环平滑），
-     找最强相位 → 第一拍位置（秒）。量化网格对齐这个相位才算真"卡点" */
+  /* 拍相位估计：所有 onset 对拍长取模，strength 加权直方图，找最强相位 → 第一拍位置（秒）。
+     量化网格对齐这个相位才算真"卡点"。
+     实现要点：
+       1) 48 格（≈1/48 拍，120BPM 下 5ms 分辨率），比原来的 24 格精细一倍
+       2) ±1 格平滑只用来"定位主峰区域"，避免孤立噪声峰抢位
+       3) 在主峰 ±3 格内做加权重心：原始实现直接取平滑峰所在格，而 5 格平滑会把单峰
+          摊成 5 格平台、`>` 比较取到平台最左端 → 相位系统性偏早 2 格（≈40ms）。
+          这就是之前"音符听感比鼓点早一点/对不上"的元凶。 */
   function estimateBeatPhase(peaks, beatSec) {
     if (!beatSec || beatSec <= 0) return 0;
-    const BINS = 24;
+    const BINS = 48;
     const w = new Float32Array(BINS);
     for (const p of peaks) {
       const ph = ((p.t % beatSec) + beatSec) % beatSec;
       w[Math.floor(ph / beatSec * BINS) % BINS] += p.strength || 1;
     }
     const sm = new Float32Array(BINS);
-    for (let i = 0; i < BINS; i++) {
-      let s = 0;
-      for (let d = -2; d <= 2; d++) s += w[(i + d + BINS) % BINS];
-      sm[i] = s;
-    }
+    for (let i = 0; i < BINS; i++) sm[i] = w[(i - 1 + BINS) % BINS] + w[i] + w[(i + 1) % BINS];
     let best = 0;
     for (let i = 1; i < BINS; i++) if (sm[i] > sm[best]) best = i;
-    const phase = (best + 0.5) / BINS * beatSec;
+
+    // 亚格插值：主峰 ±3 格的强度加权重心
+    let num = 0, den = 0;
+    for (let d = -3; d <= 3; d++) {
+      const idx = (best + d + BINS) % BINS;
+      num += (best + d + 0.5) * w[idx];
+      den += w[idx];
+    }
+    const binPos = den > 0 ? num / den : best + 0.5;
+    let phase = (binPos / BINS) * beatSec;
+    phase = ((phase % beatSec) + beatSec) % beatSec;
     console.log('[onsets] beat phase', phase.toFixed(3) + 's');
     return phase;
   }
 
-  /* 节拍量化：onset 时间夹到相位对齐的 16th-note 网格（保留快歌密集段），最多挪 ±半格 */
+  /* 节拍量化：只把"本来就贴着网格"的 onset 微调正（≤35ms），
+     离网格远的音保持真实检测时刻 —— 绝不用网格去挪动真实鼓点，
+     否则 BPM/相位一旦有偏差，整首歌的音符都会被推离音乐。 */
   function quantizeOnsets(peaks, bpm, beatPhase) {
     if (!bpm || bpm < 40) return peaks;
     const beat = 60 / bpm;
-    const step = beat / 4;            // 16th-note：快歌十六分不再被挤到八分
-    const clamp = step * 0.45;        // 最多挪不到半格，防止跨格翻转
+    const step = beat / 4;            // 16th-note 网格
+    const clamp = 0.035;              // 只做 35ms 以内的对齐修正
     const ph = ((beatPhase % step) + step) % step;
     for (const p of peaks) {
       const rel = p.t - ph;
@@ -244,12 +260,12 @@ window.APP = window.APP || {};
     const FAST_GAP = beatSec * 0.30;     // 比八分还密（≈十六分）= 快流用交互
     const chart = [];
     const mk = (p, lane, kind) => {
-      // 延长音符：下一个音隔了 >0.8 拍才来 → 拖长音，变长条 hold
-      // 长度 = 间隔的 72%，clamp 到最多 1.5 拍；双押保持短促
+      // 延长音符：下一个音隔了 >0.7 拍才来 → 拖长音，变长条 hold
+      // 尾巴必须落在半拍网格上（0.5 / 1 / 1.5 / 2 拍），长条才不会"悬空"
       let hold = 0;
-      if (kind !== 'db' && p.nextGap > beatSec * 0.8) {
-        hold = Math.min(p.nextGap * 0.72, beatSec * 1.5);
-        stat.holds++;
+      if (kind !== 'db' && p.nextGap > beatSec * 0.7) {
+        const beats = Math.min(2, Math.floor((p.nextGap / beatSec) * 2 + 1e-6) * 0.5);
+        if (beats >= 0.5) { hold = beats * beatSec; stat.holds++; }
       }
       const o = { t: p.t, lane, hold, strength: p.strength };
       if (kind) o.kind = kind;
@@ -391,9 +407,10 @@ window.APP = window.APP || {};
 
       // 5) 轨道分配（键型编排）
       const notes = onsetsToChart(filtered, mono, sr, bpm);
-      console.log('[onsets] chart notes', notes.length, '· bpm', bpm);
+      console.log('[onsets] chart notes', notes.length, '· bpm', bpm, '· phase', beatPhase.toFixed(3) + 's');
 
-      return { notes, bpm };
+      // phase 必须带出去：谱面网格要以真实第一拍为原点，否则音符整体偏半拍
+      return { notes, bpm, phase: beatPhase };
     }
   };
 })(window.APP);

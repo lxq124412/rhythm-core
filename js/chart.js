@@ -19,8 +19,12 @@ window.APP = window.APP || {};
   ];
   A.chart = { DIFF };
 
-  /* raw: 同源谱面 [{t,lane,hold,strength?}] → 按难度输出可玩音符 */
-  A.chart.build = function (raw, diff, bpm) {
+  /* raw: 同源谱面 [{t,lane,hold,strength?}] → 按难度输出可玩音符
+     phase: 第一拍相位（秒）。在线曲必须传，否则网格原点落在 0 秒，
+            音符会被整体挪动最多半拍 —— 这就是「音符和鼓点对不上」的根因。
+     原则：只在音符本来就贴着网格时才吸附；离网格远的音保留真实时间（狂热难度），
+           绝不用网格去"发明"一个音乐里不存在的点。 */
+  A.chart.build = function (raw, diff, bpm, phase) {
     const d = DIFF[diff];
     const beat = bpm ? 60 / Math.min(200, Math.max(50, bpm)) : 0;
 
@@ -43,41 +47,47 @@ window.APP = window.APP || {};
     }
 
     /* ---- 节拍细分模式 ---- */
-    const step = beat / d.sub;                    // 最小格子 = 1/sub 拍
+    const quarter = beat / 4;                     // 统一用 1/4 拍（十六分）网格
+    const ph = ((phase || 0) % beat + beat) % beat;            // 网格原点 = 真实第一拍（保留整拍位置）
+    const TOL = quarter * 0.45;                   // 离网格超过这个距离就算"非网格真实音"
 
     // 1) 网格化：每格保留最强者；同一时刻的和弦（≤2 个不同轨）成组保留
-    const grid = new Map();                       // k -> {t, group:[{lane,hold,strength}]}
+    const grid = new Map();                       // key -> {t, group:[{lane,hold,strength}]}
+    let offSeq = 0;
     for (const n of raw) {
-      const k = Math.round(n.t / step);
-      const t = k * step;
-      const cell = grid.get(k);
+      const k = Math.round((n.t - ph) / quarter);
+      const gridT = ph + k * quarter;
+      const onGrid = Math.abs(n.t - gridT) <= TOL;
+      // 层级：0=整拍 2=正半拍 1/3=十六分 -1=不在网格上的真实音
+      const level = onGrid ? ((k % 4) + 4) % 4 : -1;
+
+      // 2) 难度只决定"打哪几层"，不决定"能不能打"
+      if (level === -1) { if (diff < 2) continue; }
+      else if (level !== 0) {
+        if (diff < 1) continue;                   // 轻松：只打整拍
+        if (level !== 2 && diff < 2) continue;    // 流畅：再加正半拍
+      }
+
+      const t = onGrid ? gridT : n.t;             // 非网格音保持真实时刻
       const item = { lane: n.lane, hold: n.hold || 0, strength: n.strength || 0 };
+      const key = onGrid ? 'g' + k : 'o' + (offSeq++);
+      const cell = grid.get(key);
       if (!cell) {
-        grid.set(k, { t, group: [item] });
+        grid.set(key, { t, group: [item] });
       } else if (Math.abs(t - cell.t) < 0.02 && cell.group.length < 2) {
         // 同时按（和弦）：直接并进同一组
         cell.group.push(item);
       } else {
         // 同格不同刻：比整组最强
         const curMax = Math.max(...cell.group.map(x => x.strength));
-        if (item.strength > curMax) grid.set(k, { t, group: [item] });
+        if (item.strength > curMax) grid.set(key, { t, group: [item] });
       }
     }
 
-    // 2) 密度忠实于歌曲：不按强度删音（用户要求：音符多不是问题，要贴合歌曲）
-    //    难度只控制节拍细分等级：轻松=整拍、流畅=+半拍、狂热=全部（含十六分）
+    // 3) 密度忠实于歌曲：不按强度删音（用户要求：音符多不是问题，要贴合歌曲）
     const cells = [...grid.values()].sort((a, b) => a.t - b.t);
     const kept = [];
     for (const c of cells) {
-      // 用格号判断层级（重新算 k）
-      const k = Math.round(c.t / step);
-      const isDown = (k % d.sub) === 0;
-      const isHalf = d.sub >= 2 && (k % (d.sub / 2)) === 0;
-      if (!isDown) {
-        if (isHalf) { if (diff < 1) continue; }
-        else { if (diff < 2) continue; }
-      }
-
       // 4) 同轨连打打散（和弦组两个 lane 不同，不需要打散）
       let lane = c.group[0].lane;
       const prev = kept[kept.length - 1];
@@ -93,6 +103,7 @@ window.APP = window.APP || {};
         kept.push({ t: c.t, lane, hold: c.group[0].hold || 0, state: 0, judged: false });
       }
     }
+    console.log('[chart] 难度', diff, '· 原始', raw.length, '→ 输出', kept.length, '· 网格相位', ph.toFixed(3) + 's');
     return kept;
   };
 })(window.APP);
