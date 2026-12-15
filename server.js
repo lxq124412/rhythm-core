@@ -22,6 +22,7 @@ const HEADERS = { Referer: 'https://music.163.com', 'User-Agent': UA };
 /* ---------------- 本地 NCM 换链服务 ---------------- */
 const NCM_BASE = process.env.NCM_BASE || 'http://127.0.0.1:3000';
 let ncmStarting = null, ncmChild = null;
+let ncmFailUntil = 0;   // NCM 启动失败后的退避期：期间不再尝试拉起（防止每请求卡 20s）
 
 /* NCM 位置：Docker 里装在 /app/node_modules，本地复用 001-song 的 */
 function findNcmApp() {
@@ -42,6 +43,7 @@ async function ncmAlive() {
 async function ensureNCM() {
   if (process.env.NO_NCM === '1') return false;
   if (await ncmAlive()) return true;
+  if (Date.now() < ncmFailUntil) return false;    // 退避期内直接放弃
   if (ncmStarting) return ncmStarting;
   const NCM_APP = findNcmApp();
   if (!NCM_APP) {
@@ -57,17 +59,27 @@ async function ensureNCM() {
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', d => { const s = String(d).trim(); if (s) console.log('[NCM] ' + s.slice(0, 160)); });
     child.stderr.on('data', d => { const s = String(d).trim(); if (s) console.log('[NCM!] ' + s.slice(0, 160)); });
-    child.on('exit', c => { console.log('[NCM] 进程退出 code=' + c); ncmStarting = null; });
+    child.on('exit', c => {
+      console.log('[NCM] 进程退出 code=' + c);
+      ncmStarting = null;
+      ncmFailUntil = Date.now() + 90 * 1000;      // 崩溃后退避 90 秒
+    });
     ncmChild = child;
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 20; i++) {
       await new Promise(r => setTimeout(r, 500));
       if (await ncmAlive()) { console.log('[NCM] ✅ 已就绪 127.0.0.1:3000'); return true; }
     }
     console.log('[NCM] ❌ 启动超时，部分 VIP 歌可能无法播放');
     ncmStarting = null;
+    ncmFailUntil = Date.now() + 90 * 1000;
     return false;
   })();
   return ncmStarting;
+}
+
+/* 请求最多等 NCM ms 毫秒，超时即放弃（走官方/公共源），绝不拖慢接口 */
+function ncmReady(ms) {
+  return Promise.race([ensureNCM(), new Promise(r => setTimeout(() => r(false), ms))]);
 }
 
 /* ---------------- VIP 换链第三方音源 ---------------- */
@@ -112,7 +124,7 @@ const VK_BASE = 'https://api.vkeys.cn/v2/music';
 const vkCache = new Map();
 
 async function vkFetch(path) {
-  const r = await fetch(VK_BASE + path, { signal: AbortSignal.timeout(15000) });
+  const r = await fetch(VK_BASE + path, { signal: AbortSignal.timeout(6000) });
   if (!r.ok) throw new Error('HTTP ' + r.status);
   return r.json();
 }
@@ -157,9 +169,11 @@ async function fetchUrlMap(ids) {
   const nums = ids.map(Number).filter(n => Number.isFinite(n));
   if (!nums.length) return new Map();
   const urlMap = new Map();
+  // 先 1.5s 快探 NCM 是否响应，僵死就直接走官方批量（绝不干等超时）
+  if (!(await ncmAlive())) return await fetchUrlMapOfficial(nums, urlMap);
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const r = await fetch(NCM_BASE + '/song/url?id=' + nums.join(','), { signal: AbortSignal.timeout(15000) });
+      const r = await fetch(NCM_BASE + '/song/url?id=' + nums.join(','), { signal: AbortSignal.timeout(5000) });
       if (r.ok) {
         const d = await r.json();
         (d.data || []).forEach(item => {
@@ -170,10 +184,18 @@ async function fetchUrlMap(ids) {
       }
       break;
     } catch (e) {
-      if (attempt === 0) { await ensureNCM(); continue; }
+      if (attempt === 0) {
+        console.log('[NCM] 批量换链失败，退避并走官方:', e.message);
+        ncmFailUntil = Date.now() + 90 * 1000;
+        return await fetchUrlMapOfficial(nums, urlMap);
+      }
       console.log('[NCM] 不可用:', e.message);
     }
   }
+  return urlMap;
+}
+/* 官方批量换链（不依赖 NCM，一次请求搞定整页歌曲的 tag 判定） */
+async function fetchUrlMapOfficial(nums, urlMap) {
   try {
     const data = await wyGet(
       'https://music.163.com/api/song/enhance/player/url' +
@@ -219,7 +241,10 @@ async function wySearchRaw(kw, offset) {
   }
   return [];
 }
+const searchCache = new Map();   // kw → { at, list }
 async function wySearch(kw) {
+  const c = searchCache.get(kw);
+  if (c && Date.now() - c.at < 60 * 1000) return c.list;
   const [wySongs, vkList] = await Promise.all([wySearchRaw(kw), vkSearch(kw)]);
   const songs = wySongs.slice(0, 30);
   const urlMap = await fetchUrlMap(songs.map(s => s.id));
@@ -243,13 +268,16 @@ async function wySearch(kw) {
     extra.push(t);
   }
   if (extra.length) list.splice(Math.min(5, list.length), 0, ...extra);
+  if (searchCache.size > 30) searchCache.clear();
+  searchCache.set(kw, { at: Date.now(), list });
   return list;
 }
 async function wyUrl(id, q = 'high') {
   let trialUrl = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const r = await fetch(NCM_BASE + '/song/url?id=' + id, { signal: AbortSignal.timeout(12000) });
+      if (!(await ncmAlive())) break;   // NCM 僵死/退避期 → 直接走公共音源，不干等
+      const r = await fetch(NCM_BASE + '/song/url?id=' + id, { signal: AbortSignal.timeout(5000) });
       if (r.ok) {
         const d = await r.json();
         const item = d.data && d.data[0];
@@ -261,7 +289,7 @@ async function wyUrl(id, q = 'high') {
       }
       break;
     } catch (e) {
-      if (attempt === 0) { await ensureNCM(); continue; }
+      if (attempt === 0) { await ncmReady(6000); continue; }
       console.log('[NCM] 换链不可用:', e.message);
     }
   }
