@@ -1,0 +1,9 @@
+{
+  "name": "rhythm-core",
+  "version": "1.0.0",
+  "private": true,
+  "description": "节奏核心 · 四轨下落式音乐节奏游戏（内置合成曲 + 网易云在线曲库）",
+  "dependencies": {
+    "NeteaseCloudMusicApi": "4.32.0"
+  }
+}

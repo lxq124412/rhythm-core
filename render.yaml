@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: rhythm-core
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /index.html
+    envVars:
+      - key: PORT
+        value: "10000"
+      # 不设 NO_NCM：容器内常驻 NCM 破解换链，版权歌完整版

@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0a0812">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<title>节奏核心 · RHYTHM CORE</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{width:100%;height:100%;overflow:hidden;background:#0a0812;color:#eee6ff;
+    font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+    -webkit-font-smoothing:antialiased;user-select:none;-webkit-user-select:none;
+    touch-action:manipulation;overscroll-behavior:none}
+  #app{position:fixed;inset:0;max-width:520px;margin:0 auto;background:#0a0812;
+    box-shadow:0 0 80px rgba(0,0,0,.8)}
+
+  /* ---------- 屏幕切换 ---------- */
+  .screen{position:absolute;inset:0;display:none;flex-direction:column}
+  .screen.on{display:flex}
+
+  /* ---------- 选曲界面 ---------- */
+  #screen-menu{padding:calc(env(safe-area-inset-top) + 26px) 20px 20px}
+  #logo{text-align:center;margin-bottom:6px}
+  #logo h1{font-size:30px;font-weight:200;letter-spacing:.34em;text-indent:.34em;
+    background:linear-gradient(180deg,#c9b6ff,#7b5fff 55%,#31e6c8);
+    -webkit-background-clip:text;background-clip:text;color:transparent}
+  #logo p{font-size:10px;letter-spacing:.52em;text-indent:.52em;color:#5d5482;margin-top:4px}
+  /* 标签切换 */
+  #tabs{display:flex;gap:6px;margin:4px 0 12px}
+  .tab{flex:1;background:rgba(255,255,255,.04);border:1px solid #2a2444;
+    color:#655b90;font-size:11px;letter-spacing:.22em;padding:8px 0;border-radius:6px;
+    font-family:inherit;cursor:pointer;transition:.15s}
+  .tab.on{background:rgba(49,230,200,.12);border-color:#31e6c8;color:#31e6c8}
+  /* 在线曲库 */
+  #searchBar{display:flex;gap:8px;margin-bottom:10px}
+  #searchInput{flex:1;background:rgba(255,255,255,.05);border:1px solid #2a2444;
+    color:#eee6ff;padding:10px 12px;border-radius:8px;font-family:inherit;font-size:14px;
+    outline:none}
+  #searchInput:focus{border-color:#7b5fff}
+  #searchBtn{background:rgba(123,95,255,.18);border:1px solid #7b5fff;color:#d8ccff;
+    padding:0 18px;border-radius:8px;font-family:inherit;font-size:12px;letter-spacing:.18em;cursor:pointer}
+  #searchBtn:active{transform:scale(.96)}
+  #onlineList{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:8px;max-height:42vh;
+    padding-bottom:10px}
+  .online-song{background:rgba(255,255,255,.03);border:1px solid rgba(123,95,255,.18);
+    border-radius:10px;padding:10px 14px;cursor:pointer;display:flex;align-items:center;gap:10px}
+  .online-song:active{transform:scale(.98);background:rgba(123,95,255,.08)}
+  .online-song .rank{color:#5d5482;font-size:12px;width:24px;text-align:center}
+  .online-song .info{flex:1;min-width:0}
+  .online-song .title{font-size:14px;color:#eee6ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .online-song .artist{font-size:11px;color:#655b90;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .online-song .loading{color:#31e6c8;font-size:11px;letter-spacing:.14em}
+  .online-song .vip{color:#ff6a3c;font-size:10px;letter-spacing:.12em}
+  #proxyRow{margin-top:10px;display:flex;align-items:center;gap:8px;font-size:11px;color:#5d5482}
+  #proxyRow input{flex:1;background:rgba(255,255,255,.04);border:1px solid #2a2444;
+    color:#8a80b0;padding:6px 10px;border-radius:6px;font-family:inherit;font-size:12px;outline:none}
+  #proxyRow input:focus{border-color:#7b5fff;color:#d8ccff}
+  #onlineList .empty{color:#5d5482;font-size:12px;text-align:center;padding:24px 0}
+  #onlineList .hint{color:#7b5fff;font-size:11px;text-align:center;padding:16px 0;letter-spacing:.1em}
+  #diffRow{display:flex;gap:8px;margin:16px 0 12px}
+  #diffRow button{flex:1;background:rgba(255,255,255,.045);border:1px solid #2a2444;
+    color:#8a80b0;font-size:12px;letter-spacing:.18em;padding:9px 0;border-radius:8px;
+    font-family:inherit;transition:.18s}
+  #diffRow button.on{background:rgba(123,95,255,.18);border-color:#7b5fff;color:#d8ccff}
+  #diffRow button.on.hard{background:rgba(255,64,96,.16);border-color:#ff4060;color:#ffb0bc}
+  #songList{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:10px;
+    padding-bottom:10px;touch-action:pan-y}
+  .song{background:linear-gradient(135deg,rgba(123,95,255,.10),rgba(49,230,200,.06));
+    border:1px solid rgba(123,95,255,.25);border-radius:14px;padding:16px 18px;cursor:pointer;
+    transition:.15s;position:relative;overflow:hidden}
+  .song:active{transform:scale(.98)}
+  .song h3{font-size:17px;font-weight:500;letter-spacing:.1em;color:#eee6ff}
+  .song .meta{display:flex;gap:14px;margin-top:7px;font-size:11px;color:#7a70a2;letter-spacing:.12em}
+  .song .meta b{color:#31e6c8;font-weight:400}
+  .song .best{position:absolute;right:16px;top:50%;transform:translateY(-50%);
+    text-align:right;font-size:11px;color:#655b90;letter-spacing:.08em}
+  .song .best b{display:block;font-size:20px;font-weight:300;color:#c9b6ff;
+    font-variant-numeric:tabular-nums}
+  .song .rank{position:absolute;right:16px;bottom:10px;font-size:10px;letter-spacing:.2em;color:#ffcf5c}
+  #menuHint{font-size:10px;letter-spacing:.16em;color:#4b4370;text-align:center;padding:10px 0 4px}
+
+  /* ---------- 游戏界面 ---------- */
+  #screen-play{background:#070610}
+  #cv{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+  #hudTop{position:absolute;left:0;right:0;top:calc(env(safe-area-inset-top) + 10px);
+    display:flex;justify-content:space-between;padding:0 18px;pointer-events:none}
+  #score{font-size:26px;font-weight:200;letter-spacing:.06em;color:#d8ccff;
+    font-variant-numeric:tabular-nums;text-shadow:0 0 18px rgba(123,95,255,.6)}
+  #acc{font-size:11px;color:#655b90;letter-spacing:.2em;text-align:right;margin-top:2px}
+  #combo{position:absolute;left:0;right:0;top:22%;text-align:center;pointer-events:none;opacity:0;
+    transition:opacity .25s}
+  #combo.on{opacity:1}
+  #comboNum{font-size:56px;font-weight:100;color:#fff;font-variant-numeric:tabular-nums;
+    text-shadow:0 0 30px rgba(49,230,200,.8),0 0 60px rgba(123,95,255,.5);line-height:1}
+  #comboLbl{font-size:10px;letter-spacing:.6em;text-indent:.6em;color:#31e6c8;margin-top:4px}
+  #judge{position:absolute;left:0;right:0;top:36%;text-align:center;pointer-events:none;
+    font-size:24px;font-weight:200;letter-spacing:.3em;text-indent:.3em;opacity:0}
+  #judge.perfect{color:#ffd75c;text-shadow:0 0 24px rgba(255,215,92,.9)}
+  #judge.great{color:#31e6c8;text-shadow:0 0 20px rgba(49,230,200,.8)}
+  #judge.good{color:#8a9dff;text-shadow:0 0 16px rgba(138,157,255,.7)}
+  #judge.miss{color:#ff4060;text-shadow:0 0 16px rgba(255,64,96,.7)}
+  #judge.pop{animation:judgePop .45s ease-out}
+  @keyframes judgePop{0%{opacity:0;transform:scale(1.5)}18%{opacity:1;transform:scale(1)}
+    75%{opacity:1}100%{opacity:0;transform:scale(.94)}}
+  #songTitle{position:absolute;left:0;right:0;top:calc(env(safe-area-inset-top) + 46px);
+    text-align:center;font-size:11px;letter-spacing:.3em;color:#5d5482;pointer-events:none}
+  #btnQuit{position:absolute;right:12px;top:calc(env(safe-area-inset-top) + 8px);
+    background:rgba(255,255,255,.05);border:1px solid #2a2444;color:#8a80b0;
+    font-size:11px;letter-spacing:.2em;padding:7px 14px;border-radius:20px;font-family:inherit}
+
+  /* ---------- 结算界面 ---------- */
+  #screen-result{align-items:center;justify-content:center;gap:0}
+  #resCard{width:86%;background:linear-gradient(160deg,rgba(123,95,255,.14),rgba(49,230,200,.07));
+    border:1px solid rgba(123,95,255,.3);border-radius:18px;padding:30px 26px 26px;
+    text-align:center;position:relative;overflow:hidden}
+  #resRank{font-size:74px;font-weight:100;line-height:1;
+    background:linear-gradient(180deg,#ffd75c,#ff9a3c);-webkit-background-clip:text;
+    background-clip:text;color:transparent;filter:drop-shadow(0 0 26px rgba(255,180,60,.55))}
+  #resSong{font-size:12px;letter-spacing:.3em;color:#8a80b0;margin-top:8px}
+  #resScore{font-size:40px;font-weight:200;color:#eee6ff;font-variant-numeric:tabular-nums;
+    margin-top:18px;text-shadow:0 0 22px rgba(123,95,255,.5)}
+  #resScoreLbl{font-size:10px;letter-spacing:.5em;text-indent:.5em;color:#5d5482;margin-top:2px}
+  #resGrid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:22px}
+  #resGrid div{background:rgba(255,255,255,.04);border-radius:10px;padding:10px 4px}
+  #resGrid b{display:block;font-size:20px;font-weight:300;font-variant-numeric:tabular-nums}
+  #resGrid span{font-size:9px;letter-spacing:.24em;color:#655b90}
+  .c-perfect{color:#ffd75c}.c-great{color:#31e6c8}.c-good{color:#8a9dff}.c-miss{color:#ff4060}
+  #resBest{font-size:11px;letter-spacing:.16em;color:#655b90;margin-top:16px}
+  #resBest.new{color:#ffd75c;animation:blink 1s ease infinite}
+  @keyframes blink{50%{opacity:.5}}
+  #resBtns{display:flex;gap:12px;margin-top:24px;width:86%}
+  #resBtns button{flex:1;background:rgba(123,95,255,.14);border:1px solid rgba(123,95,255,.4);
+    color:#d8ccff;font-size:13px;letter-spacing:.3em;text-indent:.3em;padding:13px 0;
+    border-radius:12px;font-family:inherit;cursor:pointer}
+  #resBtns button:active{transform:scale(.97)}
+  #resBtns button.back{background:rgba(255,255,255,.05);border-color:#2a2444;color:#8a80b0}
+
+  /* ---------- 加载层 ---------- */
+  #boot{position:fixed;inset:0;z-index:99;background:#0a0812;display:flex;flex-direction:column;
+    align-items:center;justify-content:center;gap:20px;transition:opacity .6s}
+  #boot.gone{opacity:0;pointer-events:none}
+  #boot .t{font-size:22px;font-weight:100;letter-spacing:.5em;text-indent:.5em;color:#c9b6ff}
+  #boot .s{font-size:10px;letter-spacing:.3em;color:#5d5482}
+</style>
+</head>
+<body>
+<div id="boot"><div class="t">节奏核心</div><div class="s" id="bootTxt">正在合成音乐……</div></div>
+
+<div id="app">
+  <!-- 选曲 -->
+  <div id="screen-menu" class="screen on">
+    <div id="logo"><h1>节奏核心</h1><p>RHYTHM CORE</p></div>
+    <!-- 标签切换 -->
+    <div id="tabs"><button data-tab="local" class="tab on">内置</button><button data-tab="online" class="tab">在线曲库</button></div>
+    <div id="diffRow">
+      <button data-d="0" class="on">轻松</button>
+      <button data-d="1">流畅</button>
+      <button data-d="2" class="hard">狂热</button>
+    </div>
+    <!-- 本地曲目 -->
+    <div id="songList"></div>
+    <!-- 在线曲库 -->
+    <div id="onlinePanel" style="display:none">
+      <div id="searchBar">
+        <input id="searchInput" placeholder="输入歌名或歌手……" autocomplete="off">
+        <button id="searchBtn">搜索</button>
+      </div>
+      <div id="onlineList"></div>
+      <div id="proxyRow">
+        <span>听歌网站地址：</span><input id="proxyUrl" value="http://127.0.0.1:8125">
+      </div>
+    </div>
+    <div id="menuHint">点击曲目开始 · 音符落到判定线时按下对应轨道</div>
+  </div>
+
+  <!-- 游戏 -->
+  <div id="screen-play" class="screen">
+    <canvas id="cv"></canvas>
+    <div id="hudTop">
+      <div><div id="score">0</div></div>
+      <div id="acc">100.0%</div>
+    </div>
+    <div id="songTitle"></div>
+    <div id="combo"><div id="comboNum">0</div><div id="comboLbl">COMBO</div></div>
+    <div id="judge"></div>
+    <button id="btnQuit">退出</button>
+  </div>
+
+  <!-- 结算 -->
+  <div id="screen-result" class="screen">
+    <div id="resCard">
+      <div id="resRank">S</div>
+      <div id="resSong"></div>
+      <div id="resScore">0</div><div id="resScoreLbl">SCORE</div>
+      <div id="resGrid">
+        <div><b class="c-perfect" id="rPerfect">0</b><span>PERFECT</span></div>
+        <div><b class="c-great" id="rGreat">0</b><span>GREAT</span></div>
+        <div><b class="c-good" id="rGood">0</b><span>GOOD</span></div>
+        <div><b class="c-miss" id="rMiss">0</b><span>MISS</span></div>
+      </div>
+      <div id="resBest"></div>
+    </div>
+    <div id="resBtns">
+      <button class="back" id="btnBack">返回</button>
+      <button id="btnRetry">再来</button>
+    </div>
+  </div>
+</div>
+
+<script src="js/audio.js"></script>
+<script src="js/onsets.js"></script>
+<script src="js/chart.js"></script>
+<script src="js/game.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>
