@@ -339,10 +339,17 @@ window.APP = window.APP || {};
 
     renderMenu();
 
-    // PWA
-    if ('serviceWorker' in navigator &&
-        (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-      navigator.serviceWorker.register('sw.js').catch(() => { });
+    // 旧版 Service Worker 会用 cache-first 缓存 /api/ 换链结果，
+    // 导致 VIP 歌永远只拿到旧的 30s 试听 URL。这里主动注销并清空缓存。
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.getRegistrations()
+        .then(rs => rs.forEach(r => r.unregister()))
+        .catch(() => { });
+    }
+    if (window.caches) {
+      caches.keys()
+        .then(ks => Promise.all(ks.map(k => caches.delete(k))))
+        .catch(() => { });
     }
 
     setTimeout(() => $('boot').classList.add('gone'), 400);
