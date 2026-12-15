@@ -146,7 +146,7 @@ window.APP = window.APP || {};
     const base = proxyBase();
     const url = `${base}/api/wy/search?kw=${encodeURIComponent(kw)}&debug=1`;
     try {
-      const r = await fetch(url, { signal: AbortSignal.timeout(15000) });
+      const r = await fetch(url, { signal: AbortSignal.timeout(45000) });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const d = await r.json();
       onlineList = (d.list || []).map((t, i) => ({
@@ -157,7 +157,10 @@ window.APP = window.APP || {};
       }));
       renderOnlineList();
     } catch (e) {
-      $('onlineList').innerHTML = `<div class="empty">搜索失败：${e.message}。<br>确认听歌网站已在 ${base} 启动？</div>`;
+      const warm = /timeout|timed out|abort/i.test(e.message || '');
+      $('onlineList').innerHTML = warm
+        ? `<div class="empty">⏰ 免费服务器正在唤醒（休眠后首次访问需约 1 分钟）。<br><b>请等 30 秒后再搜一次</b>，之后就会飞快。</div>`
+        : `<div class="empty">搜索失败：${e.message}。<br>确认听歌网站已在 ${base} 启动？</div>`;
       console.error('[online] search fail', e);
     }
   }
@@ -193,7 +196,7 @@ window.APP = window.APP || {};
     try {
       // 1) 从听歌网站拿播放链接（QQ 补充源的歌必须带 src=tencent，否则 ID 会被当成网易云 ID 处理）
       const src = track.src || 'netease';
-      const urlResp = await fetch(`${base}/api/wy/url?id=${track.id}&src=${src}`, { signal: AbortSignal.timeout(10000) });
+      const urlResp = await fetch(`${base}/api/wy/url?id=${track.id}&src=${src}`, { signal: AbortSignal.timeout(60000) });
       if (!urlResp.ok) throw new Error(`链接获取失败 ${urlResp.status}`);
       const realUrl = (await urlResp.text()).trim();
       if (!realUrl) throw new Error('这首歌可能是 VIP 锁定，拿不到播放链接');
