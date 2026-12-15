@@ -1,23 +1,49 @@
 /* =========================================================================
-   chart.js — 谱面难度处理（节拍细分制）
+   chart.js — 谱面难度处理（节拍细分制 + 1:1 复刻制）
    核心思想：谱面以"节拍"为单位，难度 = 允许的节拍细分等级
      轻松：只保留整拍音符（慢歌从容、快歌也只打拍子）
      流畅：允许 1/2 拍（八分音符）
      狂热：允许 1/4 拍（十六分，仅强音处）
+     地狱：不做任何筛选 / 不吸附 / 不抽稀，检测到多少 onset 就出多少音符
+            —— 音乐里有的每个音都对应一个音符（1:1 复刻节奏）
    下落速度 = 可见拍数 × 拍长（快歌自动快、慢歌自动慢）
    ========================================================================= */
 window.APP = window.APP || {};
 (function (A) {
   'use strict';
 
-  /* sub: 最小细分（1=只整拍 / 2=半拍 / 4=十六分）
+  /* sub: 最小细分（1=只整拍 / 2=半拍 / 4=十六分 / 8=不细分，全部 onset）
      vis: 屏幕上可见的拍数 → 决定下落速度 */
   const DIFF = [
     { name: '轻松', sub: 1, vis: 3.0, star: 3 },
     { name: '流畅', sub: 2, vis: 2.4, star: 6 },
-    { name: '狂热', sub: 4, vis: 1.9, star: 9 }
+    { name: '狂热', sub: 4, vis: 1.9, star: 9 },
+    { name: '地狱', sub: 8, vis: 1.6, star: 12 }
   ];
   A.chart = { DIFF };
+
+  /* 地狱：1:1 复刻 —— 每个 onset 都成为音符，时间用真实检测值，不吸附不抽稀。
+     唯一保留的约束是"同一轨道 60ms 内不能出现两个音符"（手指物理极限），
+     撞车时换到最近的空轨；4 轨全满（>60 音符/秒的极端段）才丢弃那一个。 */
+  function buildExact(raw) {
+    const LANE_GAP = 0.06;
+    const notes = [];
+    const busy = [-10, -10, -10, -10];
+    for (const n of raw) {
+      let lane = n.lane;
+      if (n.t - busy[lane] < LANE_GAP) {
+        const cands = [];
+        for (let l = 0; l < 4; l++) if (n.t - busy[l] >= LANE_GAP) cands.push(l);
+        if (!cands.length) continue;
+        cands.sort((a, b) => Math.abs(a - n.lane) - Math.abs(b - n.lane));
+        lane = cands[0];
+      }
+      busy[lane] = n.t;
+      notes.push({ t: n.t, lane, hold: n.hold || 0, state: 0, judged: false });
+    }
+    console.log('[chart] 地狱 · 1:1 复刻', raw.length, '→', notes.length, '音符');
+    return notes;
+  }
 
   /* raw: 同源谱面 [{t,lane,hold,strength?}] → 按难度输出可玩音符
      phase: 第一拍相位（秒）。在线曲必须传，否则网格原点落在 0 秒，
@@ -25,6 +51,7 @@ window.APP = window.APP || {};
      原则：只在音符本来就贴着网格时才吸附；离网格远的音保留真实时间（狂热难度），
            绝不用网格去"发明"一个音乐里不存在的点。 */
   A.chart.build = function (raw, diff, bpm, phase) {
+    if (diff >= 3) return buildExact(raw);        // 地狱：完全按音乐走，不筛不吸不抽稀
     const d = DIFF[diff];
     const beat = bpm ? 60 / Math.min(200, Math.max(50, bpm)) : 0;
 

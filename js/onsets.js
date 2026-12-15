@@ -186,23 +186,27 @@ window.APP = window.APP || {};
 
   /* 节拍量化：只把"本来就贴着网格"的 onset 微调正（≤35ms），
      离网格远的音保持真实检测时刻 —— 绝不用网格去挪动真实鼓点，
-     否则 BPM/相位一旦有偏差，整首歌的音符都会被推离音乐。 */
-  function quantizeOnsets(peaks, bpm, beatPhase) {
+     否则 BPM/相位一旦有偏差，整首歌的音符都会被推离音乐。
+     dense（地狱）：不做 0.9 格去重（那会把三十二分连奏砍掉一半），只合并 20ms 内的重复检测 */
+  function quantizeOnsets(peaks, bpm, beatPhase, dense) {
     if (!bpm || bpm < 40) return peaks;
     const beat = 60 / bpm;
     const step = beat / 4;            // 16th-note 网格
     const clamp = 0.035;              // 只做 35ms 以内的对齐修正
     const ph = ((beatPhase % step) + step) % step;
-    for (const p of peaks) {
-      const rel = p.t - ph;
-      const nearest = ph + Math.round(rel / step) * step;
-      if (Math.abs(nearest - p.t) <= clamp) p.t = nearest;
+    if (!dense) {
+      for (const p of peaks) {
+        const rel = p.t - ph;
+        const nearest = ph + Math.round(rel / step) * step;
+        if (Math.abs(nearest - p.t) <= clamp) p.t = nearest;
+      }
     }
     // 量化后可能贴一起：保留 strength 大的
+    const mergeGap = dense ? 0.02 : step * 0.9;
     peaks.sort((a, b) => a.t - b.t);
     const out = [];
     for (const p of peaks) {
-      if (out.length && p.t - out[out.length - 1].t < step * 0.9) {
+      if (out.length && p.t - out[out.length - 1].t < mergeGap) {
         if (p.strength > out[out.length - 1].strength) out[out.length - 1] = p;
       } else out.push(p);
     }
@@ -251,9 +255,10 @@ window.APP = window.APP || {};
      - 连打流（间隔<0.35s 且 ≥4 个）→ 快流用交互(两轨交替)、中速流用楼梯(1234波浪)
      - 孤立强重音 → 双押（中间双轨，间隔≥3.5s 限制频率）
      - 其余散拍 → 音高感知选轨（低音左、高音右） */
-  function onsetsToChart(peaks, mono, sr, bpm) {
+  function onsetsToChart(peaks, mono, sr, bpm, dense) {
     if (!peaks.length) return [];
-    const MIN_GAP = 0.16;
+    // dense（地狱）：同轨最小间隔压到 60ms，密集钢琴/鼓花不会被"避让"吃掉
+    const MIN_GAP = dense ? 0.06 : 0.16;
     // 流/快流阈值全部相对节拍：慢歌的八分连打也算流（绝对秒数会让慢歌永远无流）
     const beatSec = bpm ? 60 / Math.min(200, Math.max(50, bpm)) : 0.5;
     const STREAM_GAP = beatSec * 0.55;   // 间隔 < 半拍出头 = 同一条连打流
@@ -376,12 +381,15 @@ window.APP = window.APP || {};
     return chart;
   }
 
-  /* 主入口 */
+  /* 主入口
+     diff：难度序号。地狱（>=3）用 dense 模式 —— 去掉 140ms 的 onset 间隔限制、
+     把自适应阈值压低，让密集的十六分/三十二分连奏也能逐音抓出来。 */
   A.onsets = {
-    analyze(audioBuffer) {
+    analyze(audioBuffer, diff) {
+      const dense = diff >= 3;
       const sr = 16000;  // 16kHz 比 8kHz 更清晰，速度开销可接受
       const mono = toMono(audioBuffer, sr);
-      console.log('[onsets] mono', mono.length, 'samples @', sr, 'duration', (mono.length / sr).toFixed(1) + 's');
+      console.log('[onsets] mono', mono.length, 'samples @', sr, 'duration', (mono.length / sr).toFixed(1) + 's', dense ? '· 地狱(dense)' : '');
 
       // 1) RMS + onset strength
       const window = Math.round(sr * 0.02);
@@ -391,8 +399,8 @@ window.APP = window.APP || {};
       const maxStrength = Math.max(...strength);
       console.log('[onsets] strength max', maxStrength.toFixed(5), 'frames', strength.length);
 
-      // 2) 自适应阈值 peak pick
-      const raw = peakPick(strength, sr, step, 5.0, 0.8, 0.14);
+      // 2) 自适应阈值 peak pick（地狱：间隔限制 140ms → 50ms，阈值系数 0.8 → 0.5）
+      const raw = peakPick(strength, sr, step, 5.0, dense ? 0.5 : 0.8, dense ? 0.05 : 0.14);
       console.log('[onsets] raw peaks', raw.length);
 
       // 3) 过滤掉前奏 0.5s 和尾奏 0.5s
@@ -402,11 +410,11 @@ window.APP = window.APP || {};
       // 4) 估 BPM + 拍相位 + 相位对齐量化
       const bpm = estimateBPM(filtered);
       const beatPhase = estimateBeatPhase(filtered, 60 / bpm);
-      filtered = quantizeOnsets(filtered, bpm, beatPhase);
+      filtered = quantizeOnsets(filtered, bpm, beatPhase, dense);
       console.log('[onsets] after quantize', filtered.length);
 
       // 5) 轨道分配（键型编排）
-      const notes = onsetsToChart(filtered, mono, sr, bpm);
+      const notes = onsetsToChart(filtered, mono, sr, bpm, dense);
       console.log('[onsets] chart notes', notes.length, '· bpm', bpm, '· phase', beatPhase.toFixed(3) + 's');
 
       // phase 必须带出去：谱面网格要以真实第一拍为原点，否则音符整体偏半拍

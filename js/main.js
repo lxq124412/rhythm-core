@@ -249,7 +249,7 @@ window.APP = window.APP || {};
 
       // 4) 节拍分析
       $('bootTxt').textContent = '分析节拍...';
-      const analyzed = A.onsets.analyze(audioBuffer);
+      const analyzed = A.onsets.analyze(audioBuffer, diff);
       console.log('[online] 生成谱面音符', analyzed.notes.length, '· BPM', analyzed.bpm);
 
       // 5) 用原始音频播放（不是 renderSong 合成的那种）
@@ -351,7 +351,7 @@ window.APP = window.APP || {};
         diff = +b.dataset.d;
         document.querySelectorAll('#diffRow button').forEach(x => {
           x.classList.toggle('on', x === b);
-          x.classList.toggle('hard', x === b && diff === 2);
+          x.classList.toggle('hard', x === b && diff >= 2);
         });
         renderMenu();
       });
