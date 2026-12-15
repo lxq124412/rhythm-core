@@ -83,21 +83,42 @@ function ncmReady(ms) {
 }
 
 /* ---------------- VIP 换链第三方音源 ---------------- */
-const METING_BASE = 'https://api.injahow.cn/meting/?type=url&server=netease';
+const METING_BASES = [
+  'https://api.injahow.cn/meting',
+  'https://api.i-meto.com/meting',
+  'https://m7.nn.ci/meting'
+];
 const GDS_BASE = 'https://music-api.gdstudio.xyz/api.php';
 const gdCache = new Map();
 const GD_TTL = 8 * 60 * 1000;
+const MIN_FULL_BYTES = 900 * 1024;   // 30s 试听约 0.5MB，≥900KB 才算整曲
 
-async function metingUrl(id) {
+async function probeSize(url) {
   try {
-    const r = await fetch(METING_BASE + '&id=' + encodeURIComponent(id), {
-      redirect: 'manual', signal: AbortSignal.timeout(8000)
-    });
-    if (r.status >= 300 && r.status < 400) {
-      const loc = r.headers.get('location');
-      if (loc && /^https?:\/\//.test(loc)) return loc;
-    }
+    const r = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(8000) });
+    const len = Number(r.headers.get('content-length') || 0);
+    if (len > 0) return len;
   } catch { }
+  try {
+    const r2 = await fetch(url, { headers: { Range: 'bytes=0-1' }, signal: AbortSignal.timeout(8000) });
+    const cr = r2.headers.get('content-range');
+    if (cr && cr.includes('/')) return Number(cr.split('/')[1] || 0);
+  } catch { }
+  return 0;
+}
+
+async function metingUrl(id, server = 'netease') {
+  for (const base of METING_BASES) {
+    try {
+      const r = await fetch(base + '?type=url&server=' + server + '&id=' + encodeURIComponent(id), {
+        redirect: 'manual', signal: AbortSignal.timeout(8000)
+      });
+      if (r.status >= 300 && r.status < 400) {
+        const loc = r.headers.get('location');
+        if (loc && /^https?:\/\//.test(loc)) return loc;
+      }
+    } catch { }
+  }
   return null;
 }
 async function gdUrlRaw(id, br) {
@@ -108,15 +129,68 @@ async function gdUrlRaw(id, br) {
   } catch { }
   return null;
 }
+/* 公共源聚合 + 整曲验证：试听片段(<900KB)直接判不合格 */
 async function gdUrl(id, q = 'high') {
-  const br = q === 'standard' ? 128 : q === 'lossless' ? 999 : 320;
-  const key = String(id) + '@' + br;
+  const key = String(id) + '@full';
   const c = gdCache.get(key);
   if (c && Date.now() - c.at < GD_TTL) return c.url;
-  let url = (await metingUrl(id)) || (await gdUrlRaw(id, br)) || (await gdUrlRaw(id, 320));
-  if (url) gdCache.set(key, { url, at: Date.now() });
+
+  const candidates = [];
+  const m = await metingUrl(id);
+  if (m) candidates.push(m);
+  const g1 = await gdUrlRaw(id, 320);
+  if (g1 && !candidates.includes(g1)) candidates.push(g1);
+  const g2 = await gdUrlRaw(id, 999);
+  if (g2 && !candidates.includes(g2)) candidates.push(g2);
+
+  let best = null;
+  for (const u of candidates) {
+    const size = await probeSize(u);
+    if (size >= MIN_FULL_BYTES) { best = u; break; }
+  }
+  if (best) gdCache.set(key, { url: best, at: Date.now() });
   else gdCache.delete(key);
-  return url;
+  return best;
+}
+
+/* 酷狗同名换源：网易云版权严的歌（NCM 匿名只给试听），用歌名去酷狗找免费整曲 */
+async function songMeta(id) {
+  try {
+    if (await ncmAlive()) {
+      const r = await fetch(NCM_BASE + '/song/detail?ids=' + id, { signal: AbortSignal.timeout(5000) });
+      if (r.ok) {
+        const d = await r.json();
+        const s = d.songs && d.songs[0];
+        if (s) return { name: s.name, artist: (s.ar || []).map(a => a.name).join('/') };
+      }
+    }
+  } catch { }
+  try {
+    const d = await wyGet('https://music.163.com/api/song/detail?ids=%5B' + Number(id) + '%5D');
+    const s = d.songs && d.songs[0];
+    if (s) return { name: s.name, artist: (s.artists || []).map(a => a.name).join('/') };
+  } catch { }
+  return null;
+}
+async function kugouUrl(name, artist) {
+  try {
+    const q = encodeURIComponent((name + ' ' + artist).trim());
+    const r = await fetch(GDS_BASE + '?types=search&source=kugou&name=' + q + '&count=3&pages=1',
+      { signal: AbortSignal.timeout(7000) });
+    if (!r.ok) return null;
+    const d = await r.json();
+    const arr = Array.isArray(d) ? d : (d.data || []);
+    const hit = arr.find(x => x && x.id != null);
+    if (!hit) return null;
+    const r2 = await fetch(GDS_BASE + '?types=url&source=kugou&id=' + hit.id + '&br=320',
+      { signal: AbortSignal.timeout(7000) });
+    if (!r2.ok) return null;
+    const d2 = await r2.json();
+    if (!d2 || !d2.url) return null;
+    const size = await probeSize(d2.url);
+    return size >= MIN_FULL_BYTES ? d2.url : null;
+  } catch { }
+  return null;
 }
 
 /* ---------------- QQ 音乐补充 ---------------- */
@@ -295,6 +369,16 @@ async function wyUrl(id, q = 'high') {
   }
   const full = await gdUrl(id, q);
   if (full) return full;
+  // 网易云系拿不到整曲 → 酷狗同名换源（很多"版权严"的歌酷狗有免费整曲）
+  const meta = await songMeta(id);
+  if (meta) {
+    const alt = await kugouUrl(meta.name, meta.artist);
+    if (alt) {
+      console.log('[酷狗] 同名整曲命中:', meta.name);
+      gdCache.set(String(id) + '@full', { url: alt, at: Date.now() });
+      return alt;
+    }
+  }
   if (trialUrl) return trialUrl;
   try {
     const br = q === 'standard' ? 128000 : (q === 'lossless' ? 999000 : 320000);
