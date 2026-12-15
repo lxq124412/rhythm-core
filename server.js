@@ -348,9 +348,9 @@ async function wySearch(kw) {
 }
 async function wyUrl(id, q = 'high') {
   let trialUrl = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let round = 0; round < 2; round++) {
+    if (!(await ncmAlive())) break;
     try {
-      if (!(await ncmAlive())) break;   // NCM 僵死/退避期 → 直接走公共音源，不干等
       const r = await fetch(NCM_BASE + '/song/url?id=' + id, { signal: AbortSignal.timeout(5000) });
       if (r.ok) {
         const d = await r.json();
@@ -359,36 +359,22 @@ async function wyUrl(id, q = 'high') {
           if (!item.freeTrialInfo) return item.url;
           trialUrl = item.url;
         }
-        break;
       }
-      break;
-    } catch (e) {
-      if (attempt === 0) { await ncmReady(6000); continue; }
-      console.log('[NCM] 换链不可用:', e.message);
+    } catch { }
+    // NCM 只给试听 → 重启子进程换新匿名票再试（匿名账号权限有波动）
+    if (round === 0 && trialUrl) {
+      console.log('[NCM] 拿到试听票，重启换匿名账号重试…');
+      if (ncmChild) { try { ncmChild.kill(); } catch { } }
+      ncmStarting = null;
+      ncmFailUntil = 0;
+      await ncmReady(12000);
     }
   }
   const full = await gdUrl(id, q);
   if (full) return full;
-  // 网易云系拿不到整曲 → 酷狗同名换源（很多"版权严"的歌酷狗有免费整曲）
-  const meta = await songMeta(id);
-  if (meta) {
-    const alt = await kugouUrl(meta.name, meta.artist);
-    if (alt) {
-      console.log('[酷狗] 同名整曲命中:', meta.name);
-      gdCache.set(String(id) + '@full', { url: alt, at: Date.now() });
-      return alt;
-    }
-  }
   if (trialUrl) return trialUrl;
-  try {
-    const br = q === 'standard' ? 128000 : (q === 'lossless' ? 999000 : 320000);
-    const d = await wyGet(
-      'https://music.163.com/api/song/enhance/player/url' +
-      '?id=' + id + '&ids=' + encodeURIComponent(JSON.stringify([Number(id)])) + '&br=' + br
-    );
-    const item = d.data && d.data[0];
-    return item && item.url ? item.url : null;
-  } catch { return null; }
+  const any = await metingUrl(id);   // 最后兜底：试听 30s 也比 404 强（前端会标"⚠️试听片段"）
+  return any;
 }
 
 /* ---------------- HTTP 服务 ---------------- */
