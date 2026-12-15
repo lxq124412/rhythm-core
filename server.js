@@ -373,7 +373,7 @@ const server = http.createServer(async (req, res) => {
       return sendJSON(res, {
         ncmLoaded: !!ncmMod,
         ncmCookie: ncmCookie ? ncmCookie.slice(0, 24) + '…(' + ncmCookie.length + ')' : '',
-        memory: Math.round(process.memoryUsage().rss / 1MB) + 'MB',
+        memory: Math.round(process.memoryUsage().rss / 1048576) + 'MB',
         uptime: Math.round(process.uptime()) + 's'
       });
     }
